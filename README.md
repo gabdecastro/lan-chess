@@ -11,20 +11,22 @@ Zero accounts, zero external CDNs, and zero internet connection required. Start 
 
 ## Features
 
-- **Automatic LAN Discovery & Offline QR Code:** Detects your private LAN IPv4 address (`192.168.x.x` / `10.x.x.x`) and renders an inline SVG QR Code so mobile players join in seconds.
-- **Real-Time WebSocket Lobby:**
+- **Automatic LAN Discovery & Room-Targeted Offline QR Code:** Detects your private LAN IPv4 address (`192.168.x.x` / `10.x.x.x`) and renders an inline SVG QR Code — including **direct room QR invites (`/?room=A7K9`)** so mobile players land directly seated at your table.
+- **Real-Time WebSocket Lobby & Direct Challenges:**
   - **1-Click Quick Play** across 8 presets (*Bullet 1+0, 2|1 · Blitz 3+0, 3|2, 5+0 · Rapid 10+0, 15|10 · Casual Unlimited*).
-  - **Custom Rooms** with short 4-character codes (`#A7K9`), color preference (*White / Random / Black*), and direct shareable URLs (`/?room=A7K9`).
-  - **Live Online Players & Spectator Mode** (`👁 Assistir`) for ongoing matches on the LAN.
-- **Authoritative Server Engine (`chess.js`):**
+  - **Direct Player Challenges (`⚔ Desafiar`)** — challenge any online peer in the LAN lobby in real time.
+  - **Local Practice Bot (`🤖 Fácil / Médio / Difícil`)** — built-in Alpha-Beta Negamax engine with Piece-Square Tables so you can warm up solo offline while friends join (and spectators on the LAN can still watch!).
+  - **Custom Rooms** with short 4-character codes (`#A7K9`), color preference (*White / Random / Black*), and **Spectator Mode** (`👁 Assistir`).
+- **Authoritative Server Engine (`chess.js`) & Resilience:**
   - Full FIDE rules validated server-side: Castling, *En Passant*, Pawn Promotion (`Q/R/B/N`), Check, Checkmate, Stalemate, Threefold Repetition, 50-Move Rule, and Insufficient Material.
   - **Millisecond Fischer Clocks** with increment and automatic timeout flag-fall detection.
-  - **Wi-Fi Drop Resilience:** Persistent `localStorage` session token automatically restores your seat if you refresh the page or switch Wi-Fi access points.
+  - **Multi-Tab & Wi-Fi Drop Resilience:** Persistent `localStorage` session token restores your seat across refreshes/roaming, tracks multi-tab presence accurately, and provides a **30-second Abandonment Victory Claim** if an opponent leaves permanently.
+  - **Head-to-Head Series Scoreboard:** Tracks cumulative match points (`1` / `0.5`) across color-swapping **Rematches**.
 - **Chess.com-Inspired Board UX:**
   - Crisp offline **Staunton SVG vector pieces** & 3 board themes (*Emerald*, *Classic Wood*, *Ocean Slate*).
   - Unified **Drag-and-Drop** (desktop mouse + mobile touchscreens) and **Click-to-Move** with legal-move dots, capture rings, last-move highlights, and King-in-check glow.
-  - Synthesized **Web Audio API** acoustic sound effects (move, capture, castle, check, promotion, game start/end) — zero audio files required.
-  - **Interactive SAN Move Scrubber** (`|<`, `<`, `>`, `>|` + keyboard `←`/`→`), captured material counter (`+3`), 1-click **PGN export**, Draw offers, 2-step safe Resign, **Rematch with automatic color swap**, and live Room Chat.
+  - Synthesized **Web Audio API** acoustic sound effects — zero audio files required.
+  - **Interactive SAN Move Scrubber** (`|<`, `<`, `>`, `>|` + keyboard `←`/`→`), captured material counter (`+3`), HTTP-LAN-safe **PGN Copy + `.pgn` File Download**, Draw offers, 2-step safe Resign, and live Room Chat.
 
 ---
 
