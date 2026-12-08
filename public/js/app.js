@@ -10,6 +10,7 @@ const END_REASON_PT = {
   checkmate: "Xeque-mate",
   timeout: "Tempo esgotado",
   resignation: "Desistência",
+  abandonment: "Abandono do oponente",
   draw_agreement: "Empate por acordo",
   stalemate: "Empate por afogamento",
   threefold_repetition: "Empate por tripla repetição",
@@ -209,7 +210,19 @@ function updateClocksDisplay() {
   bottomClockEl.className = `clock-box${bottomTicking ? (bottomMs < 20_000 ? " low-time" : " active") : ""}`;
 }
 
-setInterval(updateClocksDisplay, 100);
+setInterval(() => {
+  updateClocksDisplay();
+  if (
+    currentRoomSnapshot &&
+    currentRoomSnapshot.status === "active" &&
+    (currentRole === "w" || currentRole === "b")
+  ) {
+    const opp = currentRoomSnapshot.players[currentRole === "w" ? "b" : "w"];
+    if (opp && !opp.connected && opp.disconnectedAt) {
+      renderStatusAndOffers(currentRoomSnapshot);
+    }
+  }
+}, 100);
 
 function renderPlayerBars(snapshot) {
   const bottomColor = board.getOrientation();
@@ -221,8 +234,14 @@ function renderPlayerBars(snapshot) {
   const topPrefix = topColor === "w" ? "♔ " : "♚ ";
   const bottomPrefix = bottomColor === "w" ? "♔ " : "♚ ";
 
-  topNameEl.textContent = topPrefix + (topSeat ? topSeat.name : "Aguardando oponente...");
-  bottomNameEl.textContent = bottomPrefix + (bottomSeat ? bottomSeat.name : "Aguardando oponente...");
+  const showSeries = (topSeat?.score ?? 0) > 0 || (bottomSeat?.score ?? 0) > 0;
+  const topScoreSuffix = showSeries && topSeat ? ` (${topSeat.score})` : "";
+  const bottomScoreSuffix = showSeries && bottomSeat ? ` (${bottomSeat.score})` : "";
+
+  topNameEl.textContent =
+    topPrefix + (topSeat ? `${topSeat.name}${topScoreSuffix}` : "Aguardando oponente...");
+  bottomNameEl.textContent =
+    bottomPrefix + (bottomSeat ? `${bottomSeat.name}${bottomScoreSuffix}` : "Aguardando oponente...");
 
   topPresenceEl.className = `presence-dot${topSeat?.connected ? " online" : ""}`;
   bottomPresenceEl.className = `presence-dot${bottomSeat?.connected ? " online" : ""}`;
@@ -384,7 +403,25 @@ function renderStatusAndOffers(snap) {
   offerBannerEl.replaceChildren();
 
   const isPlayer = currentRole === "w" || currentRole === "b";
-  if (isPlayer && snap.status === "active" && snap.drawOfferedBy) {
+  const oppColor = currentRole === "w" ? "b" : "w";
+  const oppSeat = isPlayer ? snap.players[oppColor] : null;
+
+  if (isPlayer && snap.status === "active" && oppSeat && !oppSeat.connected && oppSeat.disconnectedAt) {
+    offerBannerEl.hidden = false;
+    const elapsedSec = Math.floor((Date.now() - oppSeat.disconnectedAt) / 1000);
+    if (elapsedSec >= 30) {
+      const span = document.createElement("span");
+      span.textContent = `${oppSeat.name} desconectou há ${elapsedSec}s:`;
+      const claimBtn = document.createElement("button");
+      claimBtn.type = "button";
+      claimBtn.className = "btn-primary";
+      claimBtn.textContent = "Reivindicar Vitória";
+      claimBtn.addEventListener("click", () => sendWs({ type: "claim_abandonment" }));
+      offerBannerEl.append(span, claimBtn);
+    } else {
+      offerBannerEl.textContent = `${oppSeat.name} desconectou. Aguardando reconexão (${Math.max(1, 30 - elapsedSec)}s para vitória por abandono)...`;
+    }
+  } else if (isPlayer && snap.status === "active" && snap.drawOfferedBy) {
     offerBannerEl.hidden = false;
     if (snap.drawOfferedBy !== currentRole) {
       const span = document.createElement("span");

@@ -11,10 +11,16 @@ import type {
 
 const ROOM_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
+export const ABANDON_CLAIM_GRACE_MS = 30_000;
+export const STALE_ACTIVE_ROOM_TTL_MS = 5 * 60_000;
+
 export interface SeatAssignment {
   token: string;
   name: string;
   connected: boolean;
+  disconnectedAt: number | null;
+  isBot?: boolean;
+  botDifficulty?: "easy" | "medium" | "hard";
 }
 
 export interface RoomInstance {
@@ -26,6 +32,8 @@ export interface RoomInstance {
     w: SeatAssignment | null;
     b: SeatAssignment | null;
   };
+  scores: Map<string, number>;
+  scoreRecordedForGame: boolean;
   spectatorTokens: Set<string>;
   chat: ChatMessage[];
 }
@@ -65,6 +73,7 @@ export class RoomManager {
       token: opts.creatorToken,
       name: opts.creatorName,
       connected: true,
+      disconnectedAt: null,
     };
 
     const room: RoomInstance = {
@@ -76,6 +85,8 @@ export class RoomManager {
         w: assignedColor === "w" ? seat : null,
         b: assignedColor === "b" ? seat : null,
       },
+      scores: new Map([[opts.creatorToken, 0]]),
+      scoreRecordedForGame: false,
       spectatorTokens: new Set(),
       chat: [],
     };
@@ -105,12 +116,14 @@ export class RoomManager {
     // Reconnection to existing seat
     if (room.seats.w?.token === opts.playerToken) {
       room.seats.w.connected = true;
+      room.seats.w.disconnectedAt = null;
       room.seats.w.name = opts.playerName;
       room.spectatorTokens.delete(opts.playerToken);
       return { ok: true, room, role: "w", startedNow: false };
     }
     if (room.seats.b?.token === opts.playerToken) {
       room.seats.b.connected = true;
+      room.seats.b.disconnectedAt = null;
       room.seats.b.name = opts.playerName;
       room.spectatorTokens.delete(opts.playerToken);
       return { ok: true, room, role: "b", startedNow: false };
@@ -124,7 +137,11 @@ export class RoomManager {
           token: opts.playerToken,
           name: opts.playerName,
           connected: true,
+          disconnectedAt: null,
         };
+        if (!room.scores.has(opts.playerToken)) {
+          room.scores.set(opts.playerToken, 0);
+        }
         room.spectatorTokens.delete(opts.playerToken);
         let startedNow = false;
         if (room.seats.w && room.seats.b) {
@@ -181,19 +198,21 @@ export class RoomManager {
     return { room, role: assignedColor, created: true, startedNow: false };
   }
 
-  markDisconnected(roomId: string, playerToken: string): void {
+  markDisconnected(roomId: string, playerToken: string, now = Date.now()): void {
     const room = this.rooms.get(roomId);
     if (!room) return;
     if (room.seats.w?.token === playerToken) {
       room.seats.w.connected = false;
+      room.seats.w.disconnectedAt = now;
     } else if (room.seats.b?.token === playerToken) {
       room.seats.b.connected = false;
+      room.seats.b.disconnectedAt = now;
     }
     room.spectatorTokens.delete(playerToken);
-    this.pruneRoomIfAbandoned(room);
+    this.pruneRoomIfAbandoned(room, now);
   }
 
-  leaveRoom(roomId: string, playerToken: string): void {
+  leaveRoom(roomId: string, playerToken: string, now = Date.now()): void {
     const room = this.rooms.get(roomId);
     if (!room) return;
 
@@ -206,22 +225,33 @@ export class RoomManager {
 
     if (room.seats.w?.token === playerToken) {
       room.seats.w.connected = false;
+      room.seats.w.disconnectedAt = now;
     } else if (room.seats.b?.token === playerToken) {
       room.seats.b.connected = false;
+      room.seats.b.disconnectedAt = now;
     }
     room.spectatorTokens.delete(playerToken);
-    this.pruneRoomIfAbandoned(room);
+    this.pruneRoomIfAbandoned(room, now);
   }
 
-  private pruneRoomIfAbandoned(room: RoomInstance): void {
-    const wConnected = room.seats.w?.connected ?? false;
-    const bConnected = room.seats.b?.connected ?? false;
-    if (
-      !wConnected &&
-      !bConnected &&
-      room.spectatorTokens.size === 0 &&
-      room.match.status !== "active"
-    ) {
+  private pruneRoomIfAbandoned(room: RoomInstance, now = Date.now()): void {
+    const wHumanConnected = Boolean(room.seats.w?.connected && !room.seats.w.isBot);
+    const bHumanConnected = Boolean(room.seats.b?.connected && !room.seats.b.isBot);
+    if (wHumanConnected || bHumanConnected || room.spectatorTokens.size > 0) {
+      return;
+    }
+    if (room.match.status !== "active") {
+      this.rooms.delete(room.roomId);
+      return;
+    }
+    // Both humans disconnected from an active game: clean up immediately if vs bot, or after TTL
+    if (room.seats.w?.isBot || room.seats.b?.isBot) {
+      this.rooms.delete(room.roomId);
+      return;
+    }
+    const wDisc = room.seats.w?.disconnectedAt ?? now;
+    const bDisc = room.seats.b?.disconnectedAt ?? now;
+    if (now - Math.max(wDisc, bDisc) >= STALE_ACTIVE_ROOM_TTL_MS) {
       this.rooms.delete(room.roomId);
     }
   }
@@ -272,6 +302,7 @@ export class RoomManager {
       const prevWhite = room.seats.w;
       room.seats.w = room.seats.b;
       room.seats.b = prevWhite;
+      room.scoreRecordedForGame = false;
       room.match.resetForRematch();
       this.addSystemMessage(
         room,
@@ -322,7 +353,57 @@ export class RoomManager {
     }
   }
 
+  handleClaimAbandonment(
+    roomId: string,
+    playerToken: string,
+    now = Date.now(),
+    graceMs = ABANDON_CLAIM_GRACE_MS,
+  ): { ok: true; room: RoomInstance } | { ok: false; error: string } {
+    const room = this.rooms.get(roomId);
+    if (!room || room.match.status !== "active") {
+      return { ok: false, error: "A partida não está em andamento." };
+    }
+    const color = this.getPlayerColor(room, playerToken);
+    if (!color) {
+      return { ok: false, error: "Apenas jogadores da partida podem reivindicar vitória." };
+    }
+    const oppColor: Color = color === "w" ? "b" : "w";
+    const oppSeat = room.seats[oppColor];
+    if (!oppSeat || oppSeat.connected || oppSeat.disconnectedAt === null) {
+      return { ok: false, error: "O oponente continua conectado na sala." };
+    }
+    const elapsed = now - oppSeat.disconnectedAt;
+    if (elapsed < graceMs) {
+      const remainingSec = Math.ceil((graceMs - elapsed) / 1000);
+      return {
+        ok: false,
+        error: `Aguarde mais ${remainingSec}s para reivindicar vitória por abandono.`,
+      };
+    }
+    if (!room.match.claimAbandonment(color, now)) {
+      return { ok: false, error: "Não foi possível encerrar a partida." };
+    }
+    this.announceGameOver(room);
+    return { ok: true, room };
+  }
+
+  private recordSeriesScore(room: RoomInstance): void {
+    if (room.scoreRecordedForGame || room.match.status !== "finished") return;
+    room.scoreRecordedForGame = true;
+    const wToken = room.seats.w?.token;
+    const bToken = room.seats.b?.token;
+    if (room.match.winner === "w" && wToken) {
+      room.scores.set(wToken, (room.scores.get(wToken) ?? 0) + 1);
+    } else if (room.match.winner === "b" && bToken) {
+      room.scores.set(bToken, (room.scores.get(bToken) ?? 0) + 1);
+    } else if (room.match.winner === "draw") {
+      if (wToken) room.scores.set(wToken, (room.scores.get(wToken) ?? 0) + 0.5);
+      if (bToken) room.scores.set(bToken, (room.scores.get(bToken) ?? 0) + 0.5);
+    }
+  }
+
   announceGameOver(room: RoomInstance): void {
+    this.recordSeriesScore(room);
     const { winner, endReason } = room.match;
     const wName = room.seats.w?.name ?? "Brancas";
     const bName = room.seats.b?.name ?? "Pretas";
@@ -332,6 +413,7 @@ export class RoomManager {
       checkmate: "Xeque-mate",
       timeout: "Tempo esgotado",
       resignation: "Desistência",
+      abandonment: "Abandono de partida",
       draw_agreement: "Empate por comum acordo",
       stalemate: "Empate por afogamento",
       threefold_repetition: "Empate por tripla repetição",
@@ -345,11 +427,12 @@ export class RoomManager {
 
   tickAllClocks(now = Date.now()): RoomInstance[] {
     const timedOutRooms: RoomInstance[] = [];
-    for (const room of this.rooms.values()) {
+    for (const room of Array.from(this.rooms.values())) {
       if (room.match.status === "active" && room.match.syncClocks(now)) {
         this.announceGameOver(room);
         timedOutRooms.push(room);
       }
+      this.pruneRoomIfAbandoned(room, now);
     }
     return timedOutRooms;
   }
@@ -391,10 +474,22 @@ export class RoomManager {
       },
       players: {
         w: room.seats.w
-          ? { name: room.seats.w.name, connected: room.seats.w.connected }
+          ? {
+              name: room.seats.w.name,
+              connected: room.seats.w.connected,
+              disconnectedAt: room.seats.w.disconnectedAt,
+              score: room.scores.get(room.seats.w.token) ?? 0,
+              isBot: room.seats.w.isBot,
+            }
           : null,
         b: room.seats.b
-          ? { name: room.seats.b.name, connected: room.seats.b.connected }
+          ? {
+              name: room.seats.b.name,
+              connected: room.seats.b.connected,
+              disconnectedAt: room.seats.b.disconnectedAt,
+              score: room.scores.get(room.seats.b.token) ?? 0,
+              isBot: room.seats.b.isBot,
+            }
           : null,
       },
       spectatorCount: room.spectatorTokens.size,

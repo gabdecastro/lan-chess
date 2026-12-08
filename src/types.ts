@@ -9,6 +9,7 @@ export type EndReason =
   | "checkmate"
   | "timeout"
   | "resignation"
+  | "abandonment"
   | "draw_agreement"
   | "stalemate"
   | "threefold_repetition"
@@ -60,6 +61,9 @@ export interface ClockSnapshot {
 export interface PlayerSeatInfo {
   name: string;
   connected: boolean;
+  disconnectedAt: number | null;
+  score: number;
+  isBot?: boolean;
 }
 
 export interface ChatMessage {

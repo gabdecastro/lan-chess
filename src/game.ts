@@ -262,6 +262,18 @@ export class ChessMatch {
     return true;
   }
 
+  claimAbandonment(claimingColor: Color, now = Date.now()): boolean {
+    if (this.status !== "active") return false;
+    this.syncClocks(now);
+    if ((this.status as MatchStatus) === "finished") return false;
+    this.status = "finished";
+    this.lastTickAt = null;
+    this.drawOfferedBy = null;
+    this.winner = claimingColor;
+    this.endReason = "abandonment";
+    return true;
+  }
+
   offerDraw(color: Color): boolean {
     if (this.status !== "active") return false;
     if (this.drawOfferedBy === color) return false;

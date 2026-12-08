@@ -400,6 +400,17 @@ export function createLanChessServer(opts?: { publicDir?: string }): LanChessSer
         return;
       }
 
+      if (msgType === "claim_abandonment") {
+        const res = rooms.handleClaimAbandonment(activeRoom.roomId, client.token);
+        if (!res.ok) {
+          sendJson(ws, { type: "error", message: res.error });
+          return;
+        }
+        broadcastRoom(res.room, "game_end");
+        broadcastLobby();
+        return;
+      }
+
       if (msgType === "offer_draw") {
         const color = rooms.getPlayerColor(activeRoom, client.token);
         if (color && activeRoom.match.offerDraw(color)) {
