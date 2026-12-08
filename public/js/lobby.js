@@ -1,3 +1,5 @@
+import { copyTextToClipboard, flashButtonLabel } from "./clipboard.js";
+
 const CATEGORY_LABELS = {
   bullet: "Bullet",
   blitz: "Blitz",
@@ -76,14 +78,8 @@ export function createLobbyController({ onQuickPlay, onCreateRoom, onJoinRoom })
   }
 
   copyLanBtn.addEventListener("click", async () => {
-    try {
-      await navigator.clipboard.writeText(primaryLanUrl);
-      const original = copyLanBtn.textContent;
-      copyLanBtn.textContent = "Copiado!";
-      setTimeout(() => {
-        copyLanBtn.textContent = original;
-      }, 1500);
-    } catch {}
+    const ok = await copyTextToClipboard(primaryLanUrl);
+    flashButtonLabel(copyLanBtn, ok ? "Copiado!" : "Selecione o URL");
   });
 
   function showQrModal() {

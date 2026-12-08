@@ -1,4 +1,5 @@
 import { createBoardController } from "./board.js";
+import { copyTextToClipboard, downloadTextFile, flashButtonLabel } from "./clipboard.js";
 import { createLobbyController } from "./lobby.js";
 import { formatCapturedPieces } from "./pieces.js";
 import { createSoundEngine } from "./sound.js";
@@ -537,30 +538,25 @@ document.getElementById("copy-room-link-btn").addEventListener("click", async (e
   const btn = e.currentTarget;
   const base = lobby.getPrimaryLanUrl();
   const inviteUrl = `${base}/?room=${currentRoomSnapshot.roomId}`;
-  try {
-    await navigator.clipboard.writeText(inviteUrl);
-    const prev = btn.textContent;
-    btn.textContent = "Copiado!";
-    setTimeout(() => {
-      btn.textContent = prev;
-    }, 1400);
-  } catch {}
+  const ok = await copyTextToClipboard(inviteUrl);
+  flashButtonLabel(btn, ok ? "Copiado!" : "Erro ao copiar");
 });
 
 async function copyCurrentPgn(btn) {
   if (!currentRoomSnapshot) return;
-  try {
-    await navigator.clipboard.writeText(currentRoomSnapshot.pgn);
-    const prev = btn.textContent;
-    btn.textContent = "PGN Copiado!";
-    setTimeout(() => {
-      btn.textContent = prev;
-    }, 1400);
-  } catch {}
+  const ok = await copyTextToClipboard(currentRoomSnapshot.pgn);
+  flashButtonLabel(btn, ok ? "PGN Copiado!" : "Use ⬇ .PGN");
+}
+
+function downloadCurrentPgn() {
+  if (!currentRoomSnapshot) return;
+  downloadTextFile(`lan-chess-${currentRoomSnapshot.roomId}.pgn`, currentRoomSnapshot.pgn);
 }
 
 document.getElementById("copy-pgn-btn").addEventListener("click", (e) => copyCurrentPgn(e.currentTarget));
 document.getElementById("modal-copy-pgn-btn").addEventListener("click", (e) => copyCurrentPgn(e.currentTarget));
+document.getElementById("download-pgn-btn").addEventListener("click", downloadCurrentPgn);
+document.getElementById("modal-download-pgn-btn").addEventListener("click", downloadCurrentPgn);
 
 offerDrawBtn.addEventListener("click", () => sendWs({ type: "offer_draw" }));
 
