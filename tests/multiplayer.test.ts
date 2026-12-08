@@ -74,7 +74,7 @@ describe("LAN Chess HTTP & WebSocket multiplayer server", () => {
   let port: number;
 
   beforeEach(async () => {
-    server = createLanChessServer();
+    server = createLanChessServer({ botDelayMs: 15 });
     port = await server.start(0, "127.0.0.1");
   });
 
@@ -86,8 +86,11 @@ describe("LAN Chess HTTP & WebSocket multiplayer server", () => {
     const health = await fetch(`http://127.0.0.1:${port}/api/health`).then((r) => r.json());
     expect(health.status).toBe("ok");
 
-    const lanInfo = await fetch(`http://127.0.0.1:${port}/api/lan-info`).then((r) => r.json());
+    const lanInfo = await fetch(`http://127.0.0.1:${port}/api/lan-info?room=A7K9`).then((r) =>
+      r.json(),
+    );
     expect(lanInfo.qrSvg).toContain("<svg");
+    expect(lanInfo.inviteUrl).toContain("/?room=A7K9");
     expect(Array.isArray(lanInfo.timeControls)).toBe(true);
 
     const htmlRes = await fetch(`http://127.0.0.1:${port}/`);
@@ -203,10 +206,75 @@ describe("LAN Chess HTTP & WebSocket multiplayer server", () => {
         m.snapshot.moves.length === 0,
     );
     expect(aliceNewRole.role).toBe("b");
+    // Series score persists with player across color swaps (Bruno won game 1 -> score 1 as new White)
+    expect(aliceNewRole.snapshot.players.w.score).toBe(1);
+    expect(aliceNewRole.snapshot.players.b.score).toBe(0);
     expect(aliceWelcome.token).toBeTruthy();
 
     await alice.close();
     await brunoReconnected.close();
     await carlos.close();
+  });
+
+  it("supports direct LAN challenges, multi-tab presence safety, and solo bot replies", async () => {
+    const p1TabA = await connectClient(port);
+    const p1TabB = await connectClient(port);
+    const p2 = await connectClient(port);
+
+    p1TabA.send({ type: "hello", name: "Marina" });
+    const p1Welcome = await p1TabA.waitFor((m) => m.type === "welcome");
+
+    // Second tab sharing Marina's token
+    p1TabB.send({ type: "hello", token: p1Welcome.token, name: "Marina" });
+    await p1TabB.waitFor((m) => m.type === "welcome");
+
+    p2.send({ type: "hello", name: "Lucas" });
+    const p2Welcome = await p2.waitFor((m) => m.type === "welcome");
+
+    // Marina challenges Lucas directly from the lobby
+    p1TabA.send({
+      type: "challenge_player",
+      targetPlayerId: p2Welcome.playerId,
+      timeControlId: "blitz_3_2",
+    });
+    const received = await p2.waitFor((m) => m.type === "challenge_received");
+    expect(received.fromName).toBe("Marina");
+
+    // Lucas accepts -> both players enter an active room automatically
+    p2.send({
+      type: "respond_challenge",
+      challengeId: received.challengeId,
+      accept: true,
+    });
+    const started = await p1TabA.waitFor(
+      (m) => m.type === "room_state" && m.snapshot.status === "active",
+    );
+    const challengeRoomId: string = started.snapshot.roomId;
+
+    // Tab B joins the same room, then closes — Marina must remain connected via Tab A!
+    p1TabB.send({ type: "join_room", roomId: challengeRoomId });
+    await p1TabB.waitFor((m) => m.type === "room_state");
+    await p1TabB.close();
+
+    const roomAfterTabClose = server.rooms.getRoom(challengeRoomId)!;
+    const marinaColor = server.rooms.getPlayerColor(roomAfterTabClose, p1Welcome.token)!;
+    expect(roomAfterTabClose.seats[marinaColor]?.connected).toBe(true);
+
+    // Lucas starts a solo bot match as White and receives an automatic Black reply
+    p2.messages.length = 0;
+    p2.send({ type: "play_bot", difficulty: "easy", colorChoice: "w" });
+    const botStart = await p2.waitFor(
+      (m) => m.type === "room_state" && m.snapshot.players.b?.isBot === true,
+    );
+    expect(botStart.role).toBe("w");
+
+    p2.send({ type: "move", from: "e2", to: "e4" });
+    const botReplied = await p2.waitFor(
+      (m) => m.type === "room_state" && m.snapshot.moves.length === 2,
+    );
+    expect(botReplied.snapshot.turn).toBe("w");
+
+    await p1TabA.close();
+    await p2.close();
   });
 });
