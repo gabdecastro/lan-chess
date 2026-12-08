@@ -4,7 +4,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
-import { TIME_CONTROLS } from "./game.js";
+import { resolveTimeControl, TIME_CONTROLS } from "./game.js";
 import { buildLanInfo } from "./network.js";
 import { type RoomInstance, RoomManager } from "./rooms.js";
 import type { ColorChoice, OnlinePlayerSummary, PromotionPiece } from "./types.js";
@@ -22,6 +22,15 @@ const MIME_TYPES: Record<string, string> = {
   ".png": "image/png",
   ".ico": "image/x-icon",
 };
+
+interface PendingChallenge {
+  challengeId: string;
+  fromToken: string;
+  fromName: string;
+  toToken: string;
+  timeControlId: string;
+  createdAt: number;
+}
 
 interface ConnectedClient {
   ws: WebSocket;
@@ -50,7 +59,23 @@ export function createLanChessServer(opts?: { publicDir?: string }): LanChessSer
   const publicDir = path.resolve(opts?.publicDir ?? DEFAULT_PUBLIC_DIR);
   const rooms = new RoomManager();
   const clients = new Map<WebSocket, ConnectedClient>();
+  const challenges = new Map<string, PendingChallenge>();
   let boundPort = 3000;
+
+  function findClientsByToken(token: string): ConnectedClient[] {
+    const matches: ConnectedClient[] = [];
+    for (const c of clients.values()) {
+      if (c.token === token) matches.push(c);
+    }
+    return matches;
+  }
+
+  function findClientById(clientId: string): ConnectedClient | undefined {
+    for (const c of clients.values()) {
+      if (c.clientId === clientId) return c;
+    }
+    return undefined;
+  }
 
   function hasOtherTabInRoom(excludeWs: WebSocket, token: string, roomId: string): boolean {
     for (const [otherWs, other] of clients.entries()) {
@@ -325,6 +350,107 @@ export function createLanChessServer(opts?: { publicDir?: string }): LanChessSer
         return;
       }
 
+      if (msgType === "challenge_player") {
+        const targetId = typeof msg.targetPlayerId === "string" ? msg.targetPlayerId : "";
+        const target = findClientById(targetId);
+        if (!target || target.token === client.token) {
+          sendJson(ws, { type: "error", message: "Jogador não disponível para desafio." });
+          return;
+        }
+        if (target.roomId) {
+          sendJson(ws, { type: "error", message: `${target.name} já está em uma mesa.` });
+          return;
+        }
+        const tc = resolveTimeControl(
+          typeof msg.timeControlId === "string" ? msg.timeControlId : undefined,
+        );
+        const challengeId = crypto.randomUUID();
+        challenges.set(challengeId, {
+          challengeId,
+          fromToken: client.token,
+          fromName: client.name,
+          toToken: target.token,
+          timeControlId: tc.id,
+          createdAt: Date.now(),
+        });
+
+        for (const rc of findClientsByToken(target.token)) {
+          sendJson(rc.ws, {
+            type: "challenge_received",
+            challengeId,
+            fromName: client.name,
+            timeControlLabel: tc.label,
+          });
+        }
+        sendJson(ws, {
+          type: "challenge_sent",
+          challengeId,
+          toName: target.name,
+          timeControlLabel: tc.label,
+        });
+        return;
+      }
+
+      if (msgType === "respond_challenge") {
+        const challengeId = typeof msg.challengeId === "string" ? msg.challengeId : "";
+        const pending = challenges.get(challengeId);
+        if (!pending || pending.toToken !== client.token) {
+          sendJson(ws, { type: "error", message: "Este desafio expirou." });
+          return;
+        }
+        challenges.delete(challengeId);
+
+        const challengerSockets = findClientsByToken(pending.fromToken);
+        if (!msg.accept) {
+          for (const cs of challengerSockets) {
+            sendJson(cs.ws, {
+              type: "challenge_declined",
+              byName: client.name,
+            });
+          }
+          return;
+        }
+
+        const primaryChallenger = challengerSockets[0];
+        if (!primaryChallenger) {
+          sendJson(ws, { type: "error", message: "O desafiante desconectou." });
+          return;
+        }
+
+        if (primaryChallenger.roomId) {
+          rooms.leaveRoom(primaryChallenger.roomId, primaryChallenger.token);
+        }
+        if (client.roomId) {
+          rooms.leaveRoom(client.roomId, client.token);
+        }
+
+        const { room } = rooms.createRoom({
+          creatorToken: primaryChallenger.token,
+          creatorName: primaryChallenger.name,
+          timeControlId: pending.timeControlId,
+          colorChoice: "random",
+          title: `${primaryChallenger.name} vs ${client.name}`,
+        });
+        const joined = rooms.joinRoom({
+          roomId: room.roomId,
+          playerToken: client.token,
+          playerName: client.name,
+        });
+
+        for (const cs of challengerSockets) {
+          cs.roomId = room.roomId;
+        }
+        for (const ts of findClientsByToken(client.token)) {
+          ts.roomId = room.roomId;
+        }
+
+        if (joined.ok) {
+          broadcastRoom(room, "game_start");
+          broadcastLobby();
+        }
+        return;
+      }
+
       if (msgType === "leave_room") {
         if (client.roomId) {
           const oldId = client.roomId;
@@ -496,6 +622,10 @@ export function createLanChessServer(opts?: { publicDir?: string }): LanChessSer
   }, 250);
 
   const heartbeatInterval = setInterval(() => {
+    const now = Date.now();
+    for (const [cid, ch] of challenges.entries()) {
+      if (now - ch.createdAt > 60_000) challenges.delete(cid);
+    }
     for (const [ws, client] of clients.entries()) {
       if (!client.isAlive) {
         ws.terminate();

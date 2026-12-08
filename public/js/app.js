@@ -96,6 +96,7 @@ const srAnnouncer = document.getElementById("sr-announcer");
 
 const lobbyView = document.getElementById("lobby-view");
 const matchView = document.getElementById("match-view");
+const challengeBannerEl = document.getElementById("challenge-banner");
 
 let ws = null;
 let reconnectTimer = null;
@@ -123,6 +124,8 @@ const lobby = createLobbyController({
     sendWs({ type: "create_room", title, timeControlId, colorChoice }),
   onJoinRoom: (roomId, asSpectator) =>
     sendWs({ type: "join_room", roomId, asSpectator }),
+  onChallengePlayer: (targetPlayerId, timeControlId) =>
+    sendWs({ type: "challenge_player", targetPlayerId, timeControlId }),
   getActiveRoomId: () => currentRoomSnapshot?.roomId ?? null,
 });
 lobby.loadLanInfo();
@@ -726,12 +729,66 @@ function connectWebSocket() {
     if (data.type === "welcome") {
       playerToken = data.token;
       playerName = data.name;
+      lobby.setSelfPlayerId(data.playerId);
       setStored("lan-chess-token", playerToken);
       setStored("lan-chess-name", playerName);
       nameInput.value = playerName;
       if (Array.isArray(data.timeControls)) {
         lobby.renderTimeControls(data.timeControls);
       }
+      return;
+    }
+
+    if (data.type === "challenge_sent") {
+      challengeBannerEl.hidden = false;
+      challengeBannerEl.replaceChildren();
+      const txt = document.createElement("span");
+      txt.textContent = `Desafio enviado para ${data.toName} (${data.timeControlLabel}). Aguardando resposta...`;
+      challengeBannerEl.append(txt);
+      return;
+    }
+
+    if (data.type === "challenge_received") {
+      sound.play("notify");
+      challengeBannerEl.hidden = false;
+      challengeBannerEl.replaceChildren();
+      const txt = document.createElement("strong");
+      txt.textContent = `⚔ ${data.fromName} desafiou você para uma partida (${data.timeControlLabel})!`;
+
+      const actions = document.createElement("div");
+      actions.style.display = "flex";
+      actions.style.gap = "0.4rem";
+
+      const acc = document.createElement("button");
+      acc.type = "button";
+      acc.className = "btn-primary";
+      acc.textContent = "Aceitar";
+      acc.addEventListener("click", () => {
+        challengeBannerEl.hidden = true;
+        sendWs({ type: "respond_challenge", challengeId: data.challengeId, accept: true });
+      });
+
+      const dec = document.createElement("button");
+      dec.type = "button";
+      dec.textContent = "Recusar";
+      dec.addEventListener("click", () => {
+        challengeBannerEl.hidden = true;
+        sendWs({ type: "respond_challenge", challengeId: data.challengeId, accept: false });
+      });
+
+      actions.append(acc, dec);
+      challengeBannerEl.append(txt, actions);
+      announce(`${data.fromName} desafiou você para jogar.`);
+      return;
+    }
+
+    if (data.type === "challenge_declined") {
+      challengeBannerEl.hidden = false;
+      challengeBannerEl.replaceChildren();
+      challengeBannerEl.textContent = `${data.byName} recusou o desafio.`;
+      setTimeout(() => {
+        challengeBannerEl.hidden = true;
+      }, 3500);
       return;
     }
 
@@ -748,6 +805,7 @@ function connectWebSocket() {
     }
 
     if (data.type === "room_state") {
+      challengeBannerEl.hidden = true;
       renderRoomState(data.role, data.snapshot, data.soundHint);
       return;
     }

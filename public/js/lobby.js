@@ -11,6 +11,7 @@ export function createLobbyController({
   onQuickPlay,
   onCreateRoom,
   onJoinRoom,
+  onChallengePlayer,
   getActiveRoomId,
 }) {
   const lanUrlEl = document.getElementById("lan-primary-url");
@@ -33,6 +34,11 @@ export function createLobbyController({
   const onlineCountBadge = document.getElementById("online-count-badge");
 
   let primaryLanUrl = window.location.origin;
+  let selfPlayerId = null;
+
+  function setSelfPlayerId(id) {
+    selfPlayerId = id;
+  }
 
   function renderTimeControls(timeControls) {
     quickGrid.replaceChildren();
@@ -203,7 +209,12 @@ export function createLobbyController({
     for (const p of onlinePlayers) {
       const li = document.createElement("li");
       const nameSpan = document.createElement("strong");
-      nameSpan.textContent = p.name;
+      nameSpan.textContent = p.id === selfPlayerId ? `${p.name} (você)` : p.name;
+
+      const rightWrap = document.createElement("div");
+      rightWrap.style.display = "flex";
+      rightWrap.style.alignItems = "center";
+      rightWrap.style.gap = "0.4rem";
 
       const statusSpan = document.createElement("span");
       statusSpan.className = "muted";
@@ -213,8 +224,22 @@ export function createLobbyController({
           : p.status === "spectating" && p.roomId
             ? `Assistindo #${p.roomId}`
             : "No lobby";
+      rightWrap.append(statusSpan);
 
-      li.append(nameSpan, statusSpan);
+      if (p.id !== selfPlayerId && p.status === "lobby" && onChallengePlayer) {
+        const chalBtn = document.createElement("button");
+        chalBtn.type = "button";
+        chalBtn.className = "btn-accent-outline";
+        chalBtn.style.padding = "0.2rem 0.5rem";
+        chalBtn.style.fontSize = "0.75rem";
+        chalBtn.textContent = "⚔ Desafiar";
+        chalBtn.addEventListener("click", () =>
+          onChallengePlayer(p.id, tcSelect.value || "blitz_5_0"),
+        );
+        rightWrap.append(chalBtn);
+      }
+
+      li.append(nameSpan, rightWrap);
       onlineListEl.append(li);
     }
   }
@@ -229,5 +254,6 @@ export function createLobbyController({
     renderLobbyState,
     getPrimaryLanUrl,
     showQrModal,
+    setSelfPlayerId,
   };
 }
