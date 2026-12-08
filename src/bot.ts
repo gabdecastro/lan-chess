@@ -135,10 +135,12 @@ export function chooseBotMove(
 
   let bestMove = legal[0]!;
   let bestScore = -Infinity;
+  let rootAlpha = -Infinity;
 
   for (const mv of legal) {
     chess.move(mv);
-    let score = -negamax(chess, searchDepth - 1, -Infinity, Infinity);
+    const childBeta = jitter === 0 ? -rootAlpha : Infinity;
+    let score = -negamax(chess, searchDepth - 1, -Infinity, childBeta);
     chess.undo();
 
     if (jitter > 0) {
@@ -148,6 +150,9 @@ export function chooseBotMove(
     if (score > bestScore) {
       bestScore = score;
       bestMove = mv;
+    }
+    if (jitter === 0 && score > rootAlpha) {
+      rootAlpha = score;
     }
   }
 
