@@ -126,6 +126,8 @@ const lobby = createLobbyController({
     sendWs({ type: "join_room", roomId, asSpectator }),
   onChallengePlayer: (targetPlayerId, timeControlId) =>
     sendWs({ type: "challenge_player", targetPlayerId, timeControlId }),
+  onPlayBot: ({ difficulty, timeControlId }) =>
+    sendWs({ type: "play_bot", difficulty, timeControlId }),
   getActiveRoomId: () => currentRoomSnapshot?.roomId ?? null,
 });
 lobby.loadLanInfo();

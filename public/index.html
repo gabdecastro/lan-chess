@@ -136,6 +136,19 @@
         </div>
 
         <div class="card">
+          <h2>Treinar contra Bot Local</h2>
+          <p class="muted">Jogue offline enquanto aguarda amigos na rede:</p>
+          <div style="display: flex; gap: 0.45rem; margin-block-start: 0.65rem;">
+            <select id="bot-difficulty-select" aria-label="Dificuldade do Bot" style="flex: 1 1 auto;">
+              <option value="easy">🤖 Fácil</option>
+              <option value="medium" selected>🤖 Médio</option>
+              <option value="hard">🤖 Difícil</option>
+            </select>
+            <button type="button" id="play-bot-btn" class="btn-accent-outline">Jogar</button>
+          </div>
+        </div>
+
+        <div class="card">
           <div class="section-header">
             <h2>Online na Rede</h2>
             <span class="badge" id="online-count-badge">0</span>

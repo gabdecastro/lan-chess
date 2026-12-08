@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import type { BotDifficulty } from "./bot.js";
 import { ChessMatch, resolveTimeControl } from "./game.js";
 import type {
   ChatMessage,
@@ -97,6 +98,50 @@ export class RoomManager {
     );
     this.rooms.set(roomId, room);
     return { room, assignedColor };
+  }
+
+  createBotRoom(opts: {
+    creatorToken: string;
+    creatorName: string;
+    difficulty?: BotDifficulty;
+    timeControlId?: string;
+    colorChoice?: ColorChoice;
+  }): { room: RoomInstance; assignedColor: Color; botColor: Color } {
+    const difficulty: BotDifficulty =
+      opts.difficulty === "easy" || opts.difficulty === "hard" ? opts.difficulty : "medium";
+    const diffLabels: Record<BotDifficulty, string> = {
+      easy: "Fácil",
+      medium: "Médio",
+      hard: "Difícil",
+    };
+    const botName = `🤖 Bot (${diffLabels[difficulty]})`;
+
+    const { room, assignedColor } = this.createRoom({
+      creatorToken: opts.creatorToken,
+      creatorName: opts.creatorName,
+      timeControlId: opts.timeControlId ?? "rapid_10_0",
+      colorChoice: opts.colorChoice,
+      title: `${opts.creatorName} vs ${botName}`,
+    });
+
+    const botColor: Color = assignedColor === "w" ? "b" : "w";
+    const botToken = `bot:${room.roomId}`;
+    room.seats[botColor] = {
+      token: botToken,
+      name: botName,
+      connected: true,
+      disconnectedAt: null,
+      isBot: true,
+      botDifficulty: difficulty,
+    };
+    room.scores.set(botToken, 0);
+    room.chat.length = 0;
+    room.match.start();
+    this.addSystemMessage(
+      room,
+      `Partida contra ${botName} iniciada! Espectadores na rede local também podem assistir.`,
+    );
+    return { room, assignedColor, botColor };
   }
 
   joinRoom(opts: {
@@ -297,7 +342,12 @@ export class RoomManager {
       return { ok: false, restarted: false };
     }
 
-    if (room.match.rematchOfferedBy && room.match.rematchOfferedBy !== color) {
+    const oppColor: Color = color === "w" ? "b" : "w";
+    const oppSeat = room.seats[oppColor];
+    if (
+      oppSeat?.isBot ||
+      (room.match.rematchOfferedBy && room.match.rematchOfferedBy !== color)
+    ) {
       // Swap seats for fair alternating colors!
       const prevWhite = room.seats.w;
       room.seats.w = room.seats.b;
@@ -306,7 +356,7 @@ export class RoomManager {
       room.match.resetForRematch();
       this.addSystemMessage(
         room,
-        `Revanche aceita! Cores invertidas: ${room.seats.w.name} (Brancas) vs ${room.seats.b.name} (Pretas).`,
+        `Revanche iniciada! Cores invertidas: ${room.seats.w.name} (Brancas) vs ${room.seats.b.name} (Pretas).`,
       );
       return { ok: true, restarted: true, room };
     }

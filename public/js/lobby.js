@@ -12,6 +12,7 @@ export function createLobbyController({
   onCreateRoom,
   onJoinRoom,
   onChallengePlayer,
+  onPlayBot,
   getActiveRoomId,
 }) {
   const lanUrlEl = document.getElementById("lan-primary-url");
@@ -136,6 +137,17 @@ export function createLobbyController({
     onJoinRoom(code, false);
     joinCodeInput.value = "";
   });
+
+  const playBotBtn = document.getElementById("play-bot-btn");
+  const botDiffSelect = document.getElementById("bot-difficulty-select");
+  if (playBotBtn && botDiffSelect && onPlayBot) {
+    playBotBtn.addEventListener("click", () => {
+      onPlayBot({
+        difficulty: botDiffSelect.value || "medium",
+        timeControlId: tcSelect.value || "rapid_10_0",
+      });
+    });
+  }
 
   function renderLobbyState({ rooms = [], onlinePlayers = [] }) {
     // Rooms List

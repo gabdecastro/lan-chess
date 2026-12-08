@@ -4,6 +4,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
+import { type BotDifficulty, chooseBotMove } from "./bot.js";
 import { resolveTimeControl, TIME_CONTROLS } from "./game.js";
 import { buildLanInfo } from "./network.js";
 import { type RoomInstance, RoomManager } from "./rooms.js";
@@ -55,11 +56,16 @@ function sanitizeName(raw: unknown, fallbackSuffix: string): string {
   return cleaned || `Jogador-${fallbackSuffix}`;
 }
 
-export function createLanChessServer(opts?: { publicDir?: string }): LanChessServerHandle {
+export function createLanChessServer(opts?: {
+  publicDir?: string;
+  botDelayMs?: number;
+}): LanChessServerHandle {
   const publicDir = path.resolve(opts?.publicDir ?? DEFAULT_PUBLIC_DIR);
+  const botDelayMs = opts?.botDelayMs ?? 260;
   const rooms = new RoomManager();
   const clients = new Map<WebSocket, ConnectedClient>();
   const challenges = new Map<string, PendingChallenge>();
+  const pendingBotTimers = new Set<NodeJS.Timeout>();
   let boundPort = 3000;
 
   function findClientsByToken(token: string): ConnectedClient[] {
@@ -122,6 +128,50 @@ export function createLanChessServer(opts?: { publicDir?: string }): LanChessSer
     for (const c of clients.values()) {
       sendJson(c.ws, payload);
     }
+  }
+
+  function classifyMoveSound(room: RoomInstance): string {
+    const lastMove = room.match.moves.at(-1);
+    if (room.match.status === "finished") return "game_end";
+    if (room.match.inCheck) return "check";
+    if (lastMove?.promotion) return "promote";
+    if (lastMove?.flags.includes("k") || lastMove?.flags.includes("q")) return "castle";
+    if (lastMove?.captured) return "capture";
+    return "move";
+  }
+
+  function scheduleBotTurnIfNeeded(room: RoomInstance): void {
+    if (room.match.status !== "active") return;
+    const turnSeat = room.seats[room.match.turn];
+    if (!turnSeat?.isBot) return;
+
+    const botToken = turnSeat.token;
+    const difficulty = turnSeat.botDifficulty ?? "medium";
+    const timer = setTimeout(() => {
+      pendingBotTimers.delete(timer);
+      const latestRoom = rooms.getRoom(room.roomId);
+      if (!latestRoom || latestRoom.match.status !== "active") return;
+      const activeSeat = latestRoom.seats[latestRoom.match.turn];
+      if (!activeSeat?.isBot || activeSeat.token !== botToken) return;
+
+      const chosen = chooseBotMove(latestRoom.match.fen, difficulty);
+      if (!chosen) return;
+
+      const res = rooms.handleMove(
+        latestRoom.roomId,
+        botToken,
+        chosen.from,
+        chosen.to,
+        chosen.promotion,
+      );
+      if (res.ok) {
+        broadcastRoom(latestRoom, classifyMoveSound(latestRoom));
+        if ((latestRoom.match.status as string) === "finished") {
+          broadcastLobby();
+        }
+      }
+    }, botDelayMs);
+    pendingBotTimers.add(timer);
   }
 
   function broadcastRoom(room: RoomInstance, soundHint?: string): void {
@@ -350,6 +400,28 @@ export function createLanChessServer(opts?: { publicDir?: string }): LanChessSer
         return;
       }
 
+      if (msgType === "play_bot") {
+        if (client.roomId) {
+          rooms.leaveRoom(client.roomId, client.token);
+        }
+        const difficulty: BotDifficulty =
+          msg.difficulty === "easy" || msg.difficulty === "hard" ? msg.difficulty : "medium";
+        const colorChoice: ColorChoice =
+          msg.colorChoice === "w" || msg.colorChoice === "b" ? msg.colorChoice : "random";
+        const { room } = rooms.createBotRoom({
+          creatorToken: client.token,
+          creatorName: client.name,
+          difficulty,
+          timeControlId: typeof msg.timeControlId === "string" ? msg.timeControlId : "rapid_10_0",
+          colorChoice,
+        });
+        client.roomId = room.roomId;
+        broadcastRoom(room, "game_start");
+        broadcastLobby();
+        scheduleBotTurnIfNeeded(room);
+        return;
+      }
+
       if (msgType === "challenge_player") {
         const targetId = typeof msg.targetPlayerId === "string" ? msg.targetPlayerId : "";
         const target = findClientById(targetId);
@@ -495,23 +567,11 @@ export function createLanChessServer(opts?: { publicDir?: string }): LanChessSer
           return;
         }
 
-        const lastMove = activeRoom.match.moves.at(-1);
-        let sound = "move";
-        if (activeRoom.match.status === "finished") {
-          sound = "game_end";
-        } else if (activeRoom.match.inCheck) {
-          sound = "check";
-        } else if (lastMove?.promotion) {
-          sound = "promote";
-        } else if (lastMove?.flags.includes("k") || lastMove?.flags.includes("q")) {
-          sound = "castle";
-        } else if (lastMove?.captured) {
-          sound = "capture";
-        }
-
-        broadcastRoom(activeRoom, sound);
+        broadcastRoom(activeRoom, classifyMoveSound(activeRoom));
         if (activeRoom.match.status === "finished") {
           broadcastLobby();
+        } else {
+          scheduleBotTurnIfNeeded(activeRoom);
         }
         return;
       }
@@ -539,7 +599,14 @@ export function createLanChessServer(opts?: { publicDir?: string }): LanChessSer
 
       if (msgType === "offer_draw") {
         const color = rooms.getPlayerColor(activeRoom, client.token);
-        if (color && activeRoom.match.offerDraw(color)) {
+        if (!color) return;
+        const oppSeat = activeRoom.seats[color === "w" ? "b" : "w"];
+        if (oppSeat?.isBot) {
+          rooms.addSystemMessage(activeRoom, `${oppSeat.name} recusou o empate e quer jogar!`);
+          broadcastRoom(activeRoom);
+          return;
+        }
+        if (activeRoom.match.offerDraw(color)) {
           if ((activeRoom.match.status as string) === "finished") {
             rooms.announceGameOver(activeRoom);
             broadcastRoom(activeRoom, "game_end");
@@ -580,7 +647,10 @@ export function createLanChessServer(opts?: { publicDir?: string }): LanChessSer
         const res = rooms.handleOfferRematch(activeRoom.roomId, client.token);
         if (res.ok && res.room) {
           broadcastRoom(res.room, res.restarted ? "game_start" : "notify");
-          if (res.restarted) broadcastLobby();
+          if (res.restarted) {
+            broadcastLobby();
+            scheduleBotTurnIfNeeded(res.room);
+          }
         }
         return;
       }
@@ -650,6 +720,10 @@ export function createLanChessServer(opts?: { publicDir?: string }): LanChessSer
   async function stop(): Promise<void> {
     clearInterval(clockInterval);
     clearInterval(heartbeatInterval);
+    for (const t of pendingBotTimers) {
+      clearTimeout(t);
+    }
+    pendingBotTimers.clear();
     for (const ws of clients.keys()) {
       ws.terminate();
     }
