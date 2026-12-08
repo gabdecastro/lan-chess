@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      document.querySelector('meta[name="color-scheme"]').content =
+        localStorage.getItem("lan-chess-scheme") ?? "light dark";
+    } catch (_) {}
+  </script>
+  <title>LAN Chess — Xadrez Multiplayer na Rede Local</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-logo" aria-hidden="true">♞</span>
+      <div>
+        <strong class="brand-title">LAN Chess</strong>
+        <span class="conn-pill" id="ws-status-pill">Conectando...</span>
+      </div>
+    </div>
+
+    <div class="topbar-controls">
+      <div class="nick-box">
+        <label for="player-name-input" class="sr-only">Seu apelido na rede</label>
+        <input
+          id="player-name-input"
+          type="text"
+          maxlength="24"
+          placeholder="Seu apelido..."
+          autocomplete="nickname"
+        >
+        <button type="button" id="save-name-btn" title="Salvar apelido">Salvar</button>
+      </div>
+
+      <button type="button" id="open-qr-btn" class="btn-accent-outline">
+        Convidar na Rede
+      </button>
+      <button type="button" id="sound-toggle-btn" aria-pressed="true" title="Alternar sons">
+        Som: ON
+      </button>
+      <button type="button" id="theme-toggle-btn" title="Alternar tema claro/escuro">
+        Tema
+      </button>
+    </div>
+  </header>
+
+  <p class="sr-only" id="sr-announcer-label">Anúncios da partida</p>
+  <div id="sr-announcer" class="sr-only" aria-live="polite" aria-labelledby="sr-announcer-label"></div>
+
+  <main class="app-container">
+    <!-- LOBBY VIEW -->
+    <section id="lobby-view" class="lobby-grid">
+      <div class="lobby-main">
+        <div class="card lan-banner">
+          <div>
+            <span class="eyebrow">Multiplayer Local · Zero Internet Necessária</span>
+            <h1>Jogue Xadrez no Mesmo Wi-Fi</h1>
+            <p class="muted">
+              Qualquer celular, tablet ou computador conectado à mesma rede local pode entrar pelo endereço abaixo:
+            </p>
+            <div class="lan-url-row">
+              <code id="lan-primary-url">http://localhost:3000</code>
+              <button type="button" id="copy-lan-url-btn">Copiar Link</button>
+              <button type="button" id="banner-qr-btn">Mostrar QR Code</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-header">
+            <h2>Partida Rápida (1 Clique)</h2>
+            <span class="muted">Entra em uma mesa aberta ou cria uma nova automaticamente</span>
+          </div>
+          <div id="quick-play-grid" class="tc-grid"></div>
+        </div>
+
+        <div class="card">
+          <div class="section-header">
+            <h2>Mesas na Rede Local</h2>
+            <form id="join-code-form" class="join-code-form">
+              <label for="join-code-input" class="sr-only">Código da sala</label>
+              <input
+                id="join-code-input"
+                type="text"
+                maxlength="6"
+                placeholder="Código (ex: A7K9)"
+              >
+              <button type="submit">Entrar</button>
+            </form>
+          </div>
+          <div id="rooms-list" class="rooms-list"></div>
+        </div>
+      </div>
+
+      <aside class="lobby-sidebar">
+        <div class="card">
+          <h2>Criar Mesa Personalizada</h2>
+          <form id="create-room-form" class="stack-form">
+            <label>
+              <span>Nome da Mesa (opcional)</span>
+              <input id="room-title-input" type="text" maxlength="40" placeholder="Ex: Desafio da Sala">
+            </label>
+
+            <label>
+              <span>Ritmo de Jogo</span>
+              <select id="room-tc-select"></select>
+            </label>
+
+            <fieldset class="color-fieldset">
+              <legend>Jogar com</legend>
+              <div class="color-choices">
+                <label class="choice-pill">
+                  <input type="radio" name="colorChoice" value="w">
+                  <span>♔ Brancas</span>
+                </label>
+                <label class="choice-pill">
+                  <input type="radio" name="colorChoice" value="random" checked>
+                  <span>🎲 Sorteio</span>
+                </label>
+                <label class="choice-pill">
+                  <input type="radio" name="colorChoice" value="b">
+                  <span>♚ Pretas</span>
+                </label>
+              </div>
+            </fieldset>
+
+            <button type="submit" class="btn-primary btn-block">Criar Sala na Rede</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="section-header">
+            <h2>Online na Rede</h2>
+            <span class="badge" id="online-count-badge">0</span>
+          </div>
+          <ul id="online-players-list" class="players-list"></ul>
+        </div>
+      </aside>
+    </section>
+
+    <!-- MATCH VIEW -->
+    <section id="match-view" class="match-grid" hidden>
+      <div class="board-column">
+        <!-- Top Player Bar (Opponent) -->
+        <div class="player-bar" id="top-player-bar">
+          <div class="player-meta">
+            <span class="presence-dot" id="top-presence"></span>
+            <strong id="top-player-name">Aguardando oponente...</strong>
+            <span class="captured-strip" id="top-captured"></span>
+            <span class="adv-badge" id="top-advantage" hidden></span>
+          </div>
+          <div class="clock-box" id="top-clock">05:00</div>
+        </div>
+
+        <!-- Interactive 8x8 Board Wrapper -->
+        <div class="board-stage">
+          <div
+            id="chess-board"
+            class="chess-board theme-emerald"
+            role="grid"
+            aria-label="Tabuleiro de Xadrez"
+          ></div>
+        </div>
+
+        <!-- Bottom Player Bar (Self / Bottom perspective) -->
+        <div class="player-bar" id="bottom-player-bar">
+          <div class="player-meta">
+            <span class="presence-dot" id="bottom-presence"></span>
+            <strong id="bottom-player-name">Você</strong>
+            <span class="captured-strip" id="bottom-captured"></span>
+            <span class="adv-badge" id="bottom-advantage" hidden></span>
+          </div>
+          <div class="clock-box" id="bottom-clock">05:00</div>
+        </div>
+      </div>
+
+      <aside class="match-sidebar card">
+        <div class="match-header">
+          <div>
+            <div class="room-code-row">
+              <span class="badge badge-code" id="match-room-code">#----</span>
+              <span class="muted" id="match-tc-label">5 min</span>
+              <span class="muted" id="match-spectators" hidden></span>
+            </div>
+            <h2 id="match-title" class="match-title">Mesa Local</h2>
+          </div>
+          <button type="button" id="leave-room-btn">← Lobby</button>
+        </div>
+
+        <!-- Status / Waiting / Draw / Rematch Inline Banner -->
+        <div id="match-status-banner" class="status-banner"></div>
+        <div id="offer-action-banner" class="offer-banner" hidden></div>
+
+        <!-- Board Toolbar -->
+        <div class="board-toolbar">
+          <button type="button" id="flip-board-btn" title="Inverter perspectiva do tabuleiro">
+            ⇅ Girar
+          </button>
+          <select id="board-theme-select" aria-label="Tema do tabuleiro">
+            <option value="theme-emerald">Tabuleiro Esmeralda</option>
+            <option value="theme-wood">Madeira Clássica</option>
+            <option value="theme-slate">Oceano Slate</option>
+          </select>
+          <button type="button" id="copy-room-link-btn" title="Copiar link direto desta sala">
+            Convidar Link
+          </button>
+          <button type="button" id="copy-pgn-btn" title="Copiar notação PGN">
+            PGN
+          </button>
+        </div>
+
+        <!-- Move History & Scrubber -->
+        <div class="moves-section">
+          <div class="scrubber-bar">
+            <span class="eyebrow">Lances (SAN)</span>
+            <div class="scrubber-btns">
+              <button type="button" id="scrub-first-btn" title="Início">|&lt;</button>
+              <button type="button" id="scrub-prev-btn" title="Lance anterior">&lt;</button>
+              <button type="button" id="scrub-next-btn" title="Próximo lance">&gt;</button>
+              <button type="button" id="scrub-last-btn" title="Posição ao vivo">&gt;|</button>
+            </div>
+          </div>
+          <div id="moves-list" class="moves-list" tabindex="0" role="region" aria-label="Histórico de lances"></div>
+        </div>
+
+        <!-- Active Match Controls -->
+        <div id="match-controls-row" class="match-controls-row">
+          <button type="button" id="offer-draw-btn">½ Empate</button>
+          <button type="button" id="resign-btn" class="btn-danger">🏳 Desistir</button>
+          <button type="button" id="rematch-btn" class="btn-primary" hidden>↻ Revanche</button>
+        </div>
+
+        <!-- Room Chat -->
+        <div class="chat-section">
+          <div id="chat-messages" class="chat-messages" role="log" aria-label="Chat da sala"></div>
+          <form id="chat-form" class="chat-form">
+            <label for="chat-input" class="sr-only">Mensagem no chat</label>
+            <input
+              id="chat-input"
+              type="text"
+              maxlength="280"
+              placeholder="Mensagem na mesa..."
+              autocomplete="off"
+            >
+            <button type="submit">Enviar</button>
+          </form>
+        </div>
+      </aside>
+    </section>
+  </main>
+
+  <!-- LAN QR Code Invite Modal -->
+  <dialog id="qr-dialog" closedby="any" aria-labelledby="qr-dialog-title">
+    <div class="dialog-inner">
+      <h1 id="qr-dialog-title">Entrar pelo Celular / Wi-Fi</h1>
+      <p class="muted">
+        Aponte a câmera de outro dispositivo conectado na mesma rede local:
+      </p>
+      <div id="qr-svg-container" class="qr-box"></div>
+      <code id="qr-url-label" class="qr-url-code"></code>
+      <form method="dialog" class="dialog-actions">
+        <button type="submit" class="btn-primary" autofocus>Fechar</button>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- Pawn Promotion Picker Modal -->
+  <dialog id="promotion-dialog" closedby="any" aria-labelledby="promo-dialog-title">
+    <div class="dialog-inner">
+      <h1 id="promo-dialog-title">Promover Peão</h1>
+      <div id="promotion-choices" class="promotion-grid"></div>
+      <form method="dialog" class="dialog-actions">
+        <button type="submit" value="cancel">Cancelar lance</button>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- Game Over Summary Modal -->
+  <dialog id="gameover-dialog" closedby="any" aria-labelledby="gameover-title">
+    <div class="dialog-inner">
+      <h1 id="gameover-title">Fim de Partida</h1>
+      <p id="gameover-subtitle" class="muted"></p>
+      <div class="dialog-actions">
+        <button type="button" id="modal-rematch-btn" class="btn-primary">↻ Pedir Revanche</button>
+        <button type="button" id="modal-copy-pgn-btn">Copiar PGN</button>
+        <form method="dialog" style="margin: 0;">
+          <button type="submit" autofocus>Revisar Tabuleiro</button>
+        </form>
+      </div>
+    </div>
+  </dialog>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>
