@@ -1,0 +1,432 @@
+import crypto from "node:crypto";
+import { ChessMatch, resolveTimeControl } from "./game.js";
+import type {
+  ChatMessage,
+  Color,
+  ColorChoice,
+  LobbyRoomSummary,
+  MatchSnapshot,
+  PromotionPiece,
+} from "./types.js";
+
+const ROOM_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+export interface SeatAssignment {
+  token: string;
+  name: string;
+  connected: boolean;
+}
+
+export interface RoomInstance {
+  roomId: string;
+  title: string;
+  createdAt: number;
+  match: ChessMatch;
+  seats: {
+    w: SeatAssignment | null;
+    b: SeatAssignment | null;
+  };
+  spectatorTokens: Set<string>;
+  chat: ChatMessage[];
+}
+
+export class RoomManager {
+  private rooms = new Map<string, RoomInstance>();
+
+  private generateRoomCode(): string {
+    for (let attempt = 0; attempt < 50; attempt++) {
+      let code = "";
+      for (let i = 0; i < 4; i++) {
+        const idx = crypto.randomInt(0, ROOM_ALPHABET.length);
+        code += ROOM_ALPHABET[idx];
+      }
+      if (!this.rooms.has(code)) return code;
+    }
+    return crypto.randomBytes(3).toString("hex").toUpperCase();
+  }
+
+  createRoom(opts: {
+    creatorToken: string;
+    creatorName: string;
+    timeControlId?: string;
+    colorChoice?: ColorChoice;
+    title?: string;
+  }): { room: RoomInstance; assignedColor: Color } {
+    const roomId = this.generateRoomCode();
+    const timeControl = resolveTimeControl(opts.timeControlId);
+    const match = new ChessMatch(timeControl);
+
+    const choice = opts.colorChoice ?? "random";
+    const assignedColor: Color =
+      choice === "random" ? (crypto.randomInt(0, 2) === 0 ? "w" : "b") : choice;
+
+    const cleanTitle = opts.title?.trim().slice(0, 40) || `Mesa de ${opts.creatorName}`;
+    const seat: SeatAssignment = {
+      token: opts.creatorToken,
+      name: opts.creatorName,
+      connected: true,
+    };
+
+    const room: RoomInstance = {
+      roomId,
+      title: cleanTitle,
+      createdAt: Date.now(),
+      match,
+      seats: {
+        w: assignedColor === "w" ? seat : null,
+        b: assignedColor === "b" ? seat : null,
+      },
+      spectatorTokens: new Set(),
+      chat: [],
+    };
+
+    this.addSystemMessage(
+      room,
+      `${opts.creatorName} criou a sala #${roomId} (${timeControl.label}). Aguardando oponente na rede local...`,
+    );
+    this.rooms.set(roomId, room);
+    return { room, assignedColor };
+  }
+
+  joinRoom(opts: {
+    roomId: string;
+    playerToken: string;
+    playerName: string;
+    asSpectator?: boolean;
+  }):
+    | { ok: true; room: RoomInstance; role: "w" | "b" | "spectator"; startedNow: boolean }
+    | { ok: false; error: string } {
+    const code = opts.roomId.trim().replace(/^#/, "").toUpperCase();
+    const room = this.rooms.get(code);
+    if (!room) {
+      return { ok: false, error: `Sala #${code} não encontrada.` };
+    }
+
+    // Reconnection to existing seat
+    if (room.seats.w?.token === opts.playerToken) {
+      room.seats.w.connected = true;
+      room.seats.w.name = opts.playerName;
+      room.spectatorTokens.delete(opts.playerToken);
+      return { ok: true, room, role: "w", startedNow: false };
+    }
+    if (room.seats.b?.token === opts.playerToken) {
+      room.seats.b.connected = true;
+      room.seats.b.name = opts.playerName;
+      room.spectatorTokens.delete(opts.playerToken);
+      return { ok: true, room, role: "b", startedNow: false };
+    }
+
+    // Take open seat unless explicitly joining as spectator
+    if (!opts.asSpectator && room.match.status === "waiting") {
+      const openColor: Color | null = !room.seats.w ? "w" : !room.seats.b ? "b" : null;
+      if (openColor) {
+        room.seats[openColor] = {
+          token: opts.playerToken,
+          name: opts.playerName,
+          connected: true,
+        };
+        room.spectatorTokens.delete(opts.playerToken);
+        let startedNow = false;
+        if (room.seats.w && room.seats.b) {
+          room.match.start();
+          startedNow = true;
+          const colorLabel = openColor === "w" ? "Brancas" : "Pretas";
+          this.addSystemMessage(
+            room,
+            `${opts.playerName} assumiu as ${colorLabel}. Partida iniciada!`,
+          );
+        }
+        return { ok: true, room, role: openColor, startedNow };
+      }
+    }
+
+    room.spectatorTokens.add(opts.playerToken);
+    return { ok: true, room, role: "spectator", startedNow: false };
+  }
+
+  quickPlay(opts: {
+    playerToken: string;
+    playerName: string;
+    timeControlId?: string;
+  }): { room: RoomInstance; role: "w" | "b"; created: boolean; startedNow: boolean } {
+    const targetTc = opts.timeControlId;
+    for (const room of this.rooms.values()) {
+      if (room.match.status !== "waiting") continue;
+      if (room.seats.w?.token === opts.playerToken || room.seats.b?.token === opts.playerToken) {
+        continue;
+      }
+      if (targetTc && room.match.timeControl.id !== targetTc) continue;
+
+      const joined = this.joinRoom({
+        roomId: room.roomId,
+        playerToken: opts.playerToken,
+        playerName: opts.playerName,
+      });
+      if (joined.ok && (joined.role === "w" || joined.role === "b")) {
+        return {
+          room: joined.room,
+          role: joined.role,
+          created: false,
+          startedNow: joined.startedNow,
+        };
+      }
+    }
+
+    const { room, assignedColor } = this.createRoom({
+      creatorToken: opts.playerToken,
+      creatorName: opts.playerName,
+      timeControlId: targetTc,
+      colorChoice: "random",
+    });
+    return { room, role: assignedColor, created: true, startedNow: false };
+  }
+
+  markDisconnected(roomId: string, playerToken: string): void {
+    const room = this.rooms.get(roomId);
+    if (!room) return;
+    if (room.seats.w?.token === playerToken) {
+      room.seats.w.connected = false;
+    } else if (room.seats.b?.token === playerToken) {
+      room.seats.b.connected = false;
+    }
+    room.spectatorTokens.delete(playerToken);
+    this.pruneRoomIfAbandoned(room);
+  }
+
+  leaveRoom(roomId: string, playerToken: string): void {
+    const room = this.rooms.get(roomId);
+    if (!room) return;
+
+    if (room.match.status === "waiting") {
+      if (room.seats.w?.token === playerToken || room.seats.b?.token === playerToken) {
+        this.rooms.delete(roomId);
+        return;
+      }
+    }
+
+    if (room.seats.w?.token === playerToken) {
+      room.seats.w.connected = false;
+    } else if (room.seats.b?.token === playerToken) {
+      room.seats.b.connected = false;
+    }
+    room.spectatorTokens.delete(playerToken);
+    this.pruneRoomIfAbandoned(room);
+  }
+
+  private pruneRoomIfAbandoned(room: RoomInstance): void {
+    const wConnected = room.seats.w?.connected ?? false;
+    const bConnected = room.seats.b?.connected ?? false;
+    if (
+      !wConnected &&
+      !bConnected &&
+      room.spectatorTokens.size === 0 &&
+      room.match.status !== "active"
+    ) {
+      this.rooms.delete(room.roomId);
+    }
+  }
+
+  getPlayerColor(room: RoomInstance, playerToken: string): Color | null {
+    if (room.seats.w?.token === playerToken) return "w";
+    if (room.seats.b?.token === playerToken) return "b";
+    return null;
+  }
+
+  handleMove(
+    roomId: string,
+    playerToken: string,
+    from: string,
+    to: string,
+    promotion?: PromotionPiece,
+    now = Date.now(),
+  ): { ok: true; room: RoomInstance } | { ok: false; error: string } {
+    const room = this.rooms.get(roomId);
+    if (!room) return { ok: false, error: "Sala não encontrada." };
+    const color = this.getPlayerColor(room, playerToken);
+    if (!color) return { ok: false, error: "Apenas os jogadores da mesa podem mover peças." };
+
+    const res = room.match.makeMove(color, from, to, promotion, now);
+    if (!res.ok) return res;
+
+    if (room.match.status === "finished") {
+      this.announceGameOver(room);
+    }
+    return { ok: true, room };
+  }
+
+  handleOfferRematch(
+    roomId: string,
+    playerToken: string,
+  ): { ok: boolean; restarted: boolean; room?: RoomInstance } {
+    const room = this.rooms.get(roomId);
+    if (!room || room.match.status !== "finished") {
+      return { ok: false, restarted: false };
+    }
+    const color = this.getPlayerColor(room, playerToken);
+    if (!color || !room.seats.w || !room.seats.b) {
+      return { ok: false, restarted: false };
+    }
+
+    if (room.match.rematchOfferedBy && room.match.rematchOfferedBy !== color) {
+      // Swap seats for fair alternating colors!
+      const prevWhite = room.seats.w;
+      room.seats.w = room.seats.b;
+      room.seats.b = prevWhite;
+      room.match.resetForRematch();
+      this.addSystemMessage(
+        room,
+        `Revanche aceita! Cores invertidas: ${room.seats.w.name} (Brancas) vs ${room.seats.b.name} (Pretas).`,
+      );
+      return { ok: true, restarted: true, room };
+    }
+
+    room.match.rematchOfferedBy = color;
+    const playerName = room.seats[color]?.name ?? "Jogador";
+    this.addSystemMessage(room, `${playerName} convidou para uma revanche.`);
+    return { ok: true, restarted: false, room };
+  }
+
+  addChatMessage(
+    room: RoomInstance,
+    playerToken: string,
+    senderName: string,
+    rawText: string,
+  ): ChatMessage | null {
+    const text = rawText.trim().slice(0, 280);
+    if (!text) return null;
+    const color = this.getPlayerColor(room, playerToken);
+    const msg: ChatMessage = {
+      id: crypto.randomUUID(),
+      sender: senderName,
+      role: color ?? "spectator",
+      text,
+      timestamp: Date.now(),
+    };
+    room.chat.push(msg);
+    if (room.chat.length > 80) {
+      room.chat.splice(0, room.chat.length - 80);
+    }
+    return msg;
+  }
+
+  addSystemMessage(room: RoomInstance, text: string): void {
+    room.chat.push({
+      id: crypto.randomUUID(),
+      sender: "Sistema",
+      role: "system",
+      text,
+      timestamp: Date.now(),
+    });
+    if (room.chat.length > 80) {
+      room.chat.splice(0, room.chat.length - 80);
+    }
+  }
+
+  announceGameOver(room: RoomInstance): void {
+    const { winner, endReason } = room.match;
+    const wName = room.seats.w?.name ?? "Brancas";
+    const bName = room.seats.b?.name ?? "Pretas";
+    const winnerName = winner === "w" ? wName : winner === "b" ? bName : null;
+
+    const reasonLabels: Record<string, string> = {
+      checkmate: "Xeque-mate",
+      timeout: "Tempo esgotado",
+      resignation: "Desistência",
+      draw_agreement: "Empate por comum acordo",
+      stalemate: "Empate por afogamento",
+      threefold_repetition: "Empate por tripla repetição",
+      insufficient_material: "Empate por material insuficiente",
+      fifty_move_rule: "Empate pela regra dos 50 lances",
+    };
+    const label = (endReason && reasonLabels[endReason]) ?? "Fim de jogo";
+    const summary = winnerName ? `${label}! Vitória de ${winnerName}.` : `${label}!`;
+    this.addSystemMessage(room, summary);
+  }
+
+  tickAllClocks(now = Date.now()): RoomInstance[] {
+    const timedOutRooms: RoomInstance[] = [];
+    for (const room of this.rooms.values()) {
+      if (room.match.status === "active" && room.match.syncClocks(now)) {
+        this.announceGameOver(room);
+        timedOutRooms.push(room);
+      }
+    }
+    return timedOutRooms;
+  }
+
+  getRoom(roomId: string): RoomInstance | undefined {
+    return this.rooms.get(roomId.trim().replace(/^#/, "").toUpperCase());
+  }
+
+  getSnapshot(room: RoomInstance, now = Date.now()): MatchSnapshot {
+    const clocks = room.match.getClockSnapshot(now);
+    const lastEntry = room.match.moves.at(-1) ?? null;
+    const whiteName = room.seats.w?.name ?? "Aguardando...";
+    const blackName = room.seats.b?.name ?? "Aguardando...";
+
+    return {
+      roomId: room.roomId,
+      title: room.title,
+      timeControl: room.match.timeControl,
+      status: room.match.status,
+      fen: room.match.fen,
+      turn: room.match.turn,
+      inCheck: room.match.inCheck,
+      kingSquares: room.match.getKingSquares(),
+      lastMove: lastEntry
+        ? {
+            from: lastEntry.from,
+            to: lastEntry.to,
+            san: lastEntry.san,
+            flags: lastEntry.flags,
+          }
+        : null,
+      moves: room.match.moves,
+      legalMoves: room.match.getLegalMovesMap(),
+      captured: room.match.getCapturedSummary(),
+      clocks,
+      result: {
+        winner: room.match.winner,
+        reason: room.match.endReason,
+      },
+      players: {
+        w: room.seats.w
+          ? { name: room.seats.w.name, connected: room.seats.w.connected }
+          : null,
+        b: room.seats.b
+          ? { name: room.seats.b.name, connected: room.seats.b.connected }
+          : null,
+      },
+      spectatorCount: room.spectatorTokens.size,
+      drawOfferedBy: room.match.drawOfferedBy,
+      rematchOfferedBy: room.match.rematchOfferedBy,
+      chat: room.chat,
+      pgn: room.match.buildPgn(whiteName, blackName),
+    };
+  }
+
+  listLobbyRooms(): LobbyRoomSummary[] {
+    const list: LobbyRoomSummary[] = [];
+    for (const room of this.rooms.values()) {
+      list.push({
+        roomId: room.roomId,
+        title: room.title,
+        status: room.match.status,
+        timeControl: room.match.timeControl,
+        whiteName: room.seats.w?.name ?? null,
+        blackName: room.seats.b?.name ?? null,
+        moveCount: room.match.moves.length,
+        spectatorCount: room.spectatorTokens.size,
+        createdAt: room.createdAt,
+      });
+    }
+    list.sort((a, b) => {
+      const order = { waiting: 0, active: 1, finished: 2 };
+      if (order[a.status] !== order[b.status]) {
+        return order[a.status] - order[b.status];
+      }
+      return b.createdAt - a.createdAt;
+    });
+    return list;
+  }
+}
