@@ -130,7 +130,8 @@ export function createLanChessServer(opts?: { publicDir?: string }): LanChessSer
       }
 
       if (req.method === "GET" && reqUrl.pathname === "/api/lan-info") {
-        const lanInfo = await buildLanInfo(boundPort);
+        const roomParam = reqUrl.searchParams.get("room") ?? undefined;
+        const lanInfo = await buildLanInfo(boundPort, roomParam);
         const body = JSON.stringify({
           ...lanInfo,
           timeControls: TIME_CONTROLS,

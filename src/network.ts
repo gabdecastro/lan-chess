@@ -12,6 +12,7 @@ export interface LanInfoPayload {
   hostname: string;
   port: number;
   primaryUrl: string;
+  inviteUrl: string;
   endpoints: LanEndpoint[];
   qrSvg: string;
 }
@@ -57,10 +58,16 @@ export function discoverLanEndpoints(port: number): LanEndpoint[] {
   return endpoints;
 }
 
-export async function buildLanInfo(port: number): Promise<LanInfoPayload> {
+export async function buildLanInfo(port: number, roomCode?: string): Promise<LanInfoPayload> {
   const endpoints = discoverLanEndpoints(port);
   const primaryUrl = endpoints[0]?.url ?? `http://localhost:${port}`;
-  const qrSvg = await QRCode.toString(primaryUrl, {
+  const cleanRoom = roomCode?.trim().replace(/^#/, "").toUpperCase();
+  const inviteUrl =
+    cleanRoom && /^[A-Z0-9]{2,12}$/.test(cleanRoom)
+      ? `${primaryUrl}/?room=${cleanRoom}`
+      : primaryUrl;
+
+  const qrSvg = await QRCode.toString(inviteUrl, {
     type: "svg",
     margin: 1,
     width: 156,
@@ -74,6 +81,7 @@ export async function buildLanInfo(port: number): Promise<LanInfoPayload> {
     hostname: os.hostname(),
     port,
     primaryUrl,
+    inviteUrl,
     endpoints,
     qrSvg,
   };

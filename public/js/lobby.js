@@ -7,7 +7,12 @@ const CATEGORY_LABELS = {
   casual: "Casual",
 };
 
-export function createLobbyController({ onQuickPlay, onCreateRoom, onJoinRoom }) {
+export function createLobbyController({
+  onQuickPlay,
+  onCreateRoom,
+  onJoinRoom,
+  getActiveRoomId,
+}) {
   const lanUrlEl = document.getElementById("lan-primary-url");
   const copyLanBtn = document.getElementById("copy-lan-url-btn");
   const openQrBtn = document.getElementById("open-qr-btn");
@@ -53,6 +58,15 @@ export function createLobbyController({ onQuickPlay, onCreateRoom, onJoinRoom })
     }
   }
 
+  function renderQrSvg(svgMarkup) {
+    if (typeof svgMarkup !== "string" || !svgMarkup.includes("<svg")) return;
+    const doc = new DOMParser().parseFromString(svgMarkup, "image/svg+xml");
+    const svgNode = doc.querySelector("svg");
+    if (svgNode) {
+      qrSvgContainer.replaceChildren(document.importNode(svgNode, true));
+    }
+  }
+
   async function loadLanInfo() {
     try {
       const res = await fetch("/api/lan-info");
@@ -60,15 +74,9 @@ export function createLobbyController({ onQuickPlay, onCreateRoom, onJoinRoom })
       const data = await res.json();
       primaryLanUrl = data.primaryUrl || window.location.origin;
       lanUrlEl.textContent = primaryLanUrl;
-      qrUrlLabel.textContent = primaryLanUrl;
+      qrUrlLabel.textContent = data.inviteUrl || primaryLanUrl;
+      renderQrSvg(data.qrSvg);
 
-      if (typeof data.qrSvg === "string" && data.qrSvg.includes("<svg")) {
-        const doc = new DOMParser().parseFromString(data.qrSvg, "image/svg+xml");
-        const svgNode = doc.querySelector("svg");
-        if (svgNode) {
-          qrSvgContainer.replaceChildren(document.importNode(svgNode, true));
-        }
-      }
       if (Array.isArray(data.timeControls)) {
         renderTimeControls(data.timeControls);
       }
@@ -82,13 +90,26 @@ export function createLobbyController({ onQuickPlay, onCreateRoom, onJoinRoom })
     flashButtonLabel(copyLanBtn, ok ? "Copiado!" : "Selecione o URL");
   });
 
-  function showQrModal() {
-    qrUrlLabel.textContent = primaryLanUrl;
+  async function showQrModal(explicitRoomId) {
+    const targetRoom = explicitRoomId ?? (getActiveRoomId ? getActiveRoomId() : null);
+    const titleEl = document.getElementById("qr-dialog-title");
+    try {
+      const query = targetRoom ? `?room=${encodeURIComponent(targetRoom)}` : "";
+      const res = await fetch(`/api/lan-info${query}`);
+      if (res.ok) {
+        const data = await res.json();
+        qrUrlLabel.textContent = data.inviteUrl || primaryLanUrl;
+        renderQrSvg(data.qrSvg);
+      }
+    } catch {}
+    titleEl.textContent = targetRoom
+      ? `Entrar direto na Sala #${targetRoom}`
+      : "Entrar pelo Celular / Wi-Fi";
     qrDialog.showModal();
   }
 
-  openQrBtn.addEventListener("click", showQrModal);
-  bannerQrBtn.addEventListener("click", showQrModal);
+  openQrBtn.addEventListener("click", () => showQrModal());
+  bannerQrBtn.addEventListener("click", () => showQrModal(null));
 
   createForm.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -207,5 +228,6 @@ export function createLobbyController({ onQuickPlay, onCreateRoom, onJoinRoom })
     renderTimeControls,
     renderLobbyState,
     getPrimaryLanUrl,
+    showQrModal,
   };
 }

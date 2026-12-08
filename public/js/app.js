@@ -122,6 +122,7 @@ const lobby = createLobbyController({
     sendWs({ type: "create_room", title, timeControlId, colorChoice }),
   onJoinRoom: (roomId, asSpectator) =>
     sendWs({ type: "join_room", roomId, asSpectator }),
+  getActiveRoomId: () => currentRoomSnapshot?.roomId ?? null,
 });
 lobby.loadLanInfo();
 
@@ -553,6 +554,11 @@ function downloadCurrentPgn() {
   downloadTextFile(`lan-chess-${currentRoomSnapshot.roomId}.pgn`, currentRoomSnapshot.pgn);
 }
 
+document.getElementById("room-qr-btn").addEventListener("click", () => {
+  if (currentRoomSnapshot) {
+    lobby.showQrModal(currentRoomSnapshot.roomId);
+  }
+});
 document.getElementById("copy-pgn-btn").addEventListener("click", (e) => copyCurrentPgn(e.currentTarget));
 document.getElementById("modal-copy-pgn-btn").addEventListener("click", (e) => copyCurrentPgn(e.currentTarget));
 document.getElementById("download-pgn-btn").addEventListener("click", downloadCurrentPgn);
