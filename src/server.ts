@@ -47,10 +47,19 @@ function sanitizeName(raw: unknown, fallbackSuffix: string): string {
 }
 
 export function createLanChessServer(opts?: { publicDir?: string }): LanChessServerHandle {
-  const publicDir = opts?.publicDir ?? DEFAULT_PUBLIC_DIR;
+  const publicDir = path.resolve(opts?.publicDir ?? DEFAULT_PUBLIC_DIR);
   const rooms = new RoomManager();
   const clients = new Map<WebSocket, ConnectedClient>();
   let boundPort = 3000;
+
+  function hasOtherTabInRoom(excludeWs: WebSocket, token: string, roomId: string): boolean {
+    for (const [otherWs, other] of clients.entries()) {
+      if (otherWs !== excludeWs && other.token === token && other.roomId === roomId) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   function sendJson(ws: WebSocket, payload: unknown): void {
     if (ws.readyState === WebSocket.OPEN) {
@@ -131,10 +140,19 @@ export function createLanChessServer(opts?: { publicDir?: string }): LanChessSer
         return;
       }
 
-      // Static file serving with path-traversal protection
-      const relativePath = reqUrl.pathname === "/" ? "index.html" : reqUrl.pathname.slice(1);
+      // Static file serving with strict path-boundary protection
+      let decodedPathname: string;
+      try {
+        decodedPathname = decodeURIComponent(reqUrl.pathname);
+      } catch {
+        res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end("Bad Request");
+        return;
+      }
+
+      const relativePath = decodedPathname === "/" ? "index.html" : decodedPathname.replace(/^\/+/, "");
       const resolvedPath = path.resolve(publicDir, relativePath);
-      if (!resolvedPath.startsWith(publicDir)) {
+      if (resolvedPath !== publicDir && !resolvedPath.startsWith(publicDir + path.sep)) {
         res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
         res.end("Forbidden");
         return;
@@ -162,6 +180,7 @@ export function createLanChessServer(opts?: { publicDir?: string }): LanChessSer
       res.writeHead(200, {
         "Content-Type": MIME_TYPES[ext] ?? "application/octet-stream",
         "Cache-Control": "no-cache",
+        "X-Content-Type-Options": "nosniff",
       });
       res.end(content);
     } catch {
@@ -170,7 +189,11 @@ export function createLanChessServer(opts?: { publicDir?: string }): LanChessSer
     }
   });
 
-  const wss = new WebSocketServer({ server: httpServer, path: "/ws" });
+  const wss = new WebSocketServer({
+    server: httpServer,
+    path: "/ws",
+    maxPayload: 32 * 1024,
+  });
 
   wss.on("connection", (ws) => {
     const shortId = crypto.randomBytes(2).toString("hex").toUpperCase();
@@ -438,10 +461,12 @@ export function createLanChessServer(opts?: { publicDir?: string }): LanChessSer
       clients.delete(ws);
       if (client.roomId) {
         const prevId = client.roomId;
-        rooms.markDisconnected(prevId, client.token);
-        const stillExists = rooms.getRoom(prevId);
-        if (stillExists) {
-          broadcastRoom(stillExists);
+        if (!hasOtherTabInRoom(ws, client.token, prevId)) {
+          rooms.markDisconnected(prevId, client.token);
+          const stillExists = rooms.getRoom(prevId);
+          if (stillExists) {
+            broadcastRoom(stillExists);
+          }
         }
       }
       broadcastLobby();
