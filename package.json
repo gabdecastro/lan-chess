@@ -4,6 +4,15 @@
   "description": "Local-network multiplayer chess platform over WebSockets (Chess.com-style UX for LAN).",
   "license": "MIT",
   "type": "module",
+  "packageManager": "pnpm@11.22.0",
+  "homepage": "https://github.com/gabdecastro/lan-chess",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/gabdecastro/lan-chess.git"
+  },
+  "bugs": {
+    "url": "https://github.com/gabdecastro/lan-chess/issues"
+  },
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
